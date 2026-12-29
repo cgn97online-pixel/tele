@@ -440,7 +440,9 @@ const liveOf=c=>{for(const x of c.s)if(x.k==="yt"){const e=ytInfo(x.u);if(e&&e.v
 const noLive=c=>c.s.every(x=>{const e=x.k==="yt"&&ytInfo(x.u);return e&&!e.v});
 async function loadYt(maxAge){
   const b=ONLINE&&repoRaw();if(!b||now()-ytAt<maxAge)return;
-  try{const r=await fetch(b+"datos/youtube.json",{cache:"no-cache",signal:AbortSignal.timeout(6000)});if(!r.ok)return;const j=await r.json();if(j&&j.c){ytMap=j.c;ytAt=now()}}catch{}
+  try{const r=await fetch(b+"datos/youtube.json",{cache:"no-cache",signal:AbortSignal.timeout(6000)});if(!r.ok)return;const j=await r.json();if(j&&j.c){
+    /* Un «no hay directo» solo es fiable si viene de la API oficial; si no, se descarta y YouTube decide */
+    const ok=j.info&&j.info.modo==="api";ytMap=Object.fromEntries(Object.entries(j.c).filter(([,e])=>e.v||ok));ytAt=now()}}catch{}
 }
 async function loadRadioEpg(){
   try{if(!repgAt){const c=await idb("readonly",s=>s.get("repg"));if(c&&c.at>now()-86400&&setRepg(c.j))repgAt=c.at}}catch{}
