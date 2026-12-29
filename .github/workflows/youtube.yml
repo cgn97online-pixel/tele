@@ -1,0 +1,101 @@
+name: Directos de YouTube
+on:
+  schedule:
+    - cron: "7,37 * * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: youtube
+jobs:
+  buscar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Buscar que emite cada canal
+        run: |
+          git fetch -q origin datos && git show FETCH_HEAD:youtube.json > anterior.json || echo '{}' > anterior.json
+          cat > buscar.py <<'PY'
+          import html, json, re, sys, time, urllib.request
+          from concurrent.futures import ThreadPoolExecutor
+
+          LISTA = "https://raw.githubusercontent.com/LaQuay/TDTChannels/master/TELEVISION.md"
+          FUERA = ("Int. América", "Int. Asia", "Int. África", "Int. Otros", "Deportivos Int.")
+          CAB = {
+              "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36",
+              "Accept-Language": "es-ES,es;q=0.9",
+              "Cookie": "SOCS=CAI; CONSENT=YES+1",
+          }
+
+          def bajar(url):
+              with urllib.request.urlopen(urllib.request.Request(url, headers=CAB), timeout=20) as r:
+                  return r.read().decode("utf-8", "replace")
+
+          def claves(md):
+              vistas, dentro = [], True
+              for linea in md.split("\n"):
+                  if linea.startswith("## "):
+                      dentro = linea[3:].strip() not in FUERA
+                  if dentro and linea.startswith("| "):
+                      vistas += re.findall(r"youtube\.com/channel/(UC[\w-]{22})/live", linea)
+                      vistas += ["v:" + v for v in re.findall(r"youtube\.com/live/([\w-]{11})", linea)]
+              return list(dict.fromkeys(vistas))
+
+          def analizar(p):
+              """Devuelve la emision actual, {"v": None} si no hay directo o None si la pagina no sirve."""
+              if "ytInitial" not in p and "ytcfg" not in p:
+                  return None
+              m = re.search(r'<link rel="canonical" href="https://www\.youtube\.com/watch\?v=([\w-]{11})"', p)
+              if not m:
+                  return {"v": None} if 'rel="canonical"' in p else None
+              if '"playabilityStatus":{"status":"LOGIN_REQUIRED"' in p:
+                  return None
+              ahora = '"isLiveNow":true' in p or ('"isLive":true' in p and '"isUpcoming":true' not in p)
+              if not ahora:
+                  return {"v": None}
+              t = re.search(r'<meta name="title" content="([^"]*)"', p) or re.search(r'<meta property="og:title" content="([^"]*)"', p)
+              return {"v": m[1], "t": html.unescape(t[1])[:140] if t else "", "e": '"playableInEmbed":false' not in p}
+
+          def mirar(k):
+              url = "https://www.youtube.com/watch?v=" + k[2:] if k.startswith("v:") else f"https://www.youtube.com/channel/{k}/live"
+              for intento in range(2):
+                  try:
+                      r = analizar(bajar(url))
+                      if r is not None:
+                          return k, r
+                  except Exception as e:
+                      print("aviso", k, e)
+                  time.sleep(2)
+              return k, None
+
+          def main():
+              ant = json.load(open("anterior.json")).get("c", {})
+              ks, t = claves(bajar(LISTA)), int(time.time())
+              with ThreadPoolExecutor(4) as ex:
+                  res = dict(ex.map(mirar, ks))
+              sal = {}
+              for k, r in res.items():
+                  if r is not None:
+                      sal[k] = {**r, "at": t}
+                  elif k in ant:
+                      sal[k] = ant[k]
+              bien = sum(r is not None for r in res.values())
+              print(f"{len(ks)} canales, {bien} comprobados, {sum(bool(r and r['v']) for r in res.values())} en directo")
+              if bien < len(ks) * 0.4:
+                  sys.exit("YouTube no ha dejado comprobar la mayoria de los canales")
+              json.dump({"at": t, "c": sal}, open("youtube.json", "w"), ensure_ascii=False, separators=(",", ":"))
+
+          if __name__ == "__main__":
+              main()
+          PY
+          python3 buscar.py
+      - name: Guardar en la rama datos
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -q --orphan datos
+          git rm -rq --cached .
+          git add youtube.json
+          git commit -qm "Directos de YouTube"
+          git push -qf origin datos
