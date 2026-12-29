@@ -1,0 +1,25 @@
+name: Guia de radio
+on:
+  schedule:
+    - cron: "17 */2 * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  copiar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Descargar la guia de TDTChannels
+        run: |
+          curl -fsSL --compressed --retry 3 --max-time 60 -o nueva.json https://www.tdtchannels.com/epg/RADIO.json
+          jq -e 'type == "array" and length > 10 and all(.[]; has("name") and has("events"))' nueva.json > /dev/null
+          jq -c . nueva.json > radio-epg.json
+          rm nueva.json
+      - name: Guardar si ha cambiado
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add radio-epg.json
+          git diff --cached --quiet || (git commit -m "Actualizar guia de radio" && git pull --rebase && git push)
