@@ -14,46 +14,70 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Buscar que emite cada canal
+        env:
+          YT_KEY: ${{ secrets.YT_KEY }}
         run: |
           git fetch -q origin datos && git show FETCH_HEAD:youtube.json > anterior.json || echo '{}' > anterior.json
           cat > buscar.py <<'PY'
-          import html, json, re, sys, time, urllib.request
+          import collections, html, json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
           from concurrent.futures import ThreadPoolExecutor
 
           LISTA = "https://raw.githubusercontent.com/LaQuay/TDTChannels/master/TELEVISION.md"
-          FUERA = ("Int. América", "Int. Asia", "Int. África", "Int. Otros", "Deportivos Int.")
+          DENTRO = ("Nacionales", "Informativos", "Deportivos", "Infantiles", "Eventuales", "Autonómicos")
+          CLAVE = os.environ.get("YT_KEY", "").strip()
           CAB = {
               "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36",
               "Accept-Language": "es-ES,es;q=0.9",
               "Cookie": "SOCS=CAI; CONSENT=YES+1",
           }
+          diag = collections.Counter()
+          muestras = []
 
-          def bajar(url):
-              with urllib.request.urlopen(urllib.request.Request(url, headers=CAB), timeout=20) as r:
+          def anota(tipo, k="", texto=""):
+              diag[tipo] += 1
+              if texto and len(muestras) < 6:
+                  muestras.append([tipo, k, re.sub(r"\s+", " ", texto)[:300]])
+
+          def bajar(url, cab=CAB):
+              with urllib.request.urlopen(urllib.request.Request(url, headers=cab), timeout=20) as r:
                   return r.read().decode("utf-8", "replace")
 
           def claves(md):
-              vistas, dentro = [], True
+              vistas, sec = [], ""
               for linea in md.split("\n"):
                   if linea.startswith("## "):
-                      dentro = linea[3:].strip() not in FUERA
-                  if dentro and linea.startswith("| "):
+                      sec = linea[3:].strip()
+                  if not linea.startswith("| "):
+                      continue
+                  nombre = linea.split("|")[1]
+                  if sec in DENTRO or " España" in nombre or re.search("Telemadrid|Canaria", nombre):
                       vistas += re.findall(r"youtube\.com/channel/(UC[\w-]{22})/live", linea)
                       vistas += ["v:" + v for v in re.findall(r"youtube\.com/live/([\w-]{11})", linea)]
               return list(dict.fromkeys(vistas))
 
-          def analizar(p):
-              """Devuelve la emision actual, {"v": None} si no hay directo o None si la pagina no sirve."""
-              if "ytInitial" not in p and "ytcfg" not in p:
-                  return None
+          # --- Sin clave: se mira la pagina publica del directo
+          def analizar(p, k=""):
               m = re.search(r'<link rel="canonical" href="https://www\.youtube\.com/watch\?v=([\w-]{11})"', p)
               if not m:
-                  return {"v": None} if 'rel="canonical"' in p else None
-              if '"playabilityStatus":{"status":"LOGIN_REQUIRED"' in p:
+                  if re.search(r'<link rel="canonical" href="https://www\.youtube\.com/(channel|@|c/|user)', p):
+                      anota("sin directo")
+                      return {"v": None}
+                  t = re.search(r"<title>([^<]*)", p)
+                  anota("pagina rara", k, (t[1] if t else "") + " || " + p[:200])
                   return None
               ahora = '"isLiveNow":true' in p or ('"isLive":true' in p and '"isUpcoming":true' not in p)
               if not ahora:
-                  return {"v": None}
+                  # Si YouTube pide iniciar sesion no da detalles, pero la direccion ya es la del directo
+                  if '"status":"LOGIN_REQUIRED"' in p and not k.startswith("v:") and '"isUpcoming":true' not in p:
+                      anota("en directo, sin detalles")
+                  elif '"status":"LOGIN_REQUIRED"' in p:
+                      anota("pide sesion", k)
+                      return None
+                  else:
+                      anota("programado o terminado")
+                      return {"v": None}
+              else:
+                  anota("en directo")
               t = re.search(r'<meta name="title" content="([^"]*)"', p) or re.search(r'<meta property="og:title" content="([^"]*)"', p)
               return {"v": m[1], "t": html.unescape(t[1])[:140] if t else "", "e": '"playableInEmbed":false' not in p}
 
@@ -61,30 +85,89 @@ jobs:
               url = "https://www.youtube.com/watch?v=" + k[2:] if k.startswith("v:") else f"https://www.youtube.com/channel/{k}/live"
               for intento in range(2):
                   try:
-                      r = analizar(bajar(url))
+                      r = analizar(bajar(url), k)
                       if r is not None:
                           return k, r
+                  except urllib.error.HTTPError as e:
+                      anota(f"http {e.code}", k)
+                      if e.code == 404:
+                          return k, {"v": None}
                   except Exception as e:
-                      print("aviso", k, e)
-                  time.sleep(2)
+                      anota("error " + type(e).__name__, k, str(e))
+                  time.sleep(1.5)
               return k, None
 
-          def main():
-              ant = json.load(open("anterior.json")).get("c", {})
-              ks, t = claves(bajar(LISTA)), int(time.time())
+          # --- Con clave: API oficial de YouTube
+          def api(ruta, **q):
+              q["key"] = CLAVE
+              return json.loads(bajar("https://www.googleapis.com/youtube/v3/" + ruta + "?" + urllib.parse.urlencode(q), {}))
+
+          def subidas(k):
+              for pre, n in (("UULV", 20), ("UU", 50)):
+                  try:
+                      d = api("playlistItems", part="contentDetails", playlistId=pre + k[2:], maxResults=n)
+                      ids = [x["contentDetails"]["videoId"] for x in d.get("items", [])]
+                      if ids:
+                          return ids
+                  except urllib.error.HTTPError as e:
+                      if e.code != 404:
+                          anota(f"api {e.code}", k, re.sub(r"AIza[\w-]+", "***", e.read().decode("utf-8", "replace")))
+                          raise
+              return []
+
+          def con_api(ks, ant):
+              listas = {}
+              def una(k):
+                  if k.startswith("v:"):
+                      return k, [k[2:]]
+                  try:
+                      return k, list(dict.fromkeys([v for v in [ant.get(k, {}).get("v")] if v] + subidas(k)))
+                  except Exception:
+                      return k, None
               with ThreadPoolExecutor(4) as ex:
-                  res = dict(ex.map(mirar, ks))
+                  listas = dict(ex.map(una, ks))
+              ids = list(dict.fromkeys(v for l in listas.values() if l for v in l))
+              vid = {}
+              for i in range(0, len(ids), 50):
+                  for x in api("videos", part="snippet,status", id=",".join(ids[i:i + 50]), maxResults=50).get("items", []):
+                      vid[x["id"]] = x
+              res = {}
+              for k, l in listas.items():
+                  if l is None:
+                      res[k] = None
+                      continue
+                  viv = next((vid[v] for v in l if v in vid and vid[v]["snippet"].get("liveBroadcastContent") == "live"), None)
+                  anota("en directo" if viv else "sin directo")
+                  res[k] = {"v": viv["id"], "t": viv["snippet"]["title"][:140], "e": viv["status"].get("embeddable", True)} if viv else {"v": None}
+              return res
+
+          def main():
+              try:
+                  ant = json.load(open("anterior.json")).get("c", {})
+              except Exception:
+                  ant = {}
+              t, ks, res = int(time.time()), [], {}
+              try:
+                  ks = claves(bajar(LISTA))
+                  if CLAVE:
+                      res = con_api(ks, ant)
+                  else:
+                      with ThreadPoolExecutor(3) as ex:
+                          res = dict(ex.map(mirar, ks))
+              except Exception as e:
+                  anota("fallo general " + type(e).__name__, "", re.sub(r"key=[^&\s]+", "key=***", str(e)))
               sal = {}
-              for k, r in res.items():
+              for k in ks:
+                  r = res.get(k)
                   if r is not None:
                       sal[k] = {**r, "at": t}
                   elif k in ant:
                       sal[k] = ant[k]
               bien = sum(r is not None for r in res.values())
-              print(f"{len(ks)} canales, {bien} comprobados, {sum(bool(r and r['v']) for r in res.values())} en directo")
-              if bien < len(ks) * 0.4:
-                  sys.exit("YouTube no ha dejado comprobar la mayoria de los canales")
-              json.dump({"at": t, "c": sal}, open("youtube.json", "w"), ensure_ascii=False, separators=(",", ":"))
+              info = {"modo": "api" if CLAVE else "pagina", "canales": len(ks), "comprobados": bien, "resumen": dict(diag), "muestras": muestras}
+              print(json.dumps(info, ensure_ascii=False, indent=1))
+              json.dump({"at": t, "c": sal, "info": info}, open("youtube.json", "w"), ensure_ascii=False, separators=(",", ":"))
+              open("mal", "w").close() if bien < max(1, len(ks) * 0.4) else None
 
           if __name__ == "__main__":
               main()
@@ -99,3 +182,6 @@ jobs:
           git add youtube.json
           git commit -qm "Directos de YouTube"
           git push -qf origin datos
+      - name: Comprobar resultado
+        run: |
+          if [ -f mal ]; then echo "YouTube no ha dejado comprobar la mayoria de los canales"; exit 1; fi
