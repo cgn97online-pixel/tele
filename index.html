@@ -141,7 +141,6 @@ dialog{background:var(--s1);color:var(--tx);border:0;border-radius:18px;width:mi
 @media(max-width:860px){#stage:fullscreen .pl .pb:is([title="Canal anterior"],[title="Canal siguiente"]){display:grid}}
 .pg{overflow:clip}.pg b,.pg>span{position:sticky;left:calc(var(--col) + 11px);width:fit-content;max-width:100%}
 .sb .bar{height:3px;margin:5px 0 3px}.sb .now{font-size:14.5px;color:#cbd8dc}.st.on :is(.now,.nxt){color:#4a3c00}.st.on .bar{background:#0003}.st.on .bar::before{background:var(--on)}.sb .nxt{font-size:13.5px}.sts{align-items:stretch}
-.badge.onair{background:var(--live);color:#260803;font-weight:700}
 </style>
 </head>
 <body>
@@ -426,23 +425,10 @@ function setRepg(json){
   if(!Object.keys(o).length)return false;repg=o;return true;
 }
 /* En GitHub Pages la copia se lee del propio repositorio: lo que guarda la acción automática no vuelve a publicar la página */
-function copias(){const b=repoRaw();return[...(b?[b+"HEAD/radio-epg.json"]:[]),...(/^https?:$/.test(location.protocol)?["radio-epg.json"]:[])]}
-function repoRaw(){
+function copias(){
   const m=location.hostname.match(/^([\w-]+)\.github\.io$/i),r=location.pathname.split("/")[1];
-  return m?`https://raw.githubusercontent.com/${m[1]}/${r&&!/\.html?$/.test(r)?r:location.hostname}/`:"";
-}
-/* ---- Directos de YouTube: qué vídeo está emitiendo cada canal, según la acción de GitHub ---- */
-let ytMap={},ytAt=0;
-const ytKey=u=>{let m=u.match(/channel\/(UC[\w-]{22})/);if(m)return m[1];m=u.match(/live\/([\w-]{11})/);return m?"v:"+m[1]:""};
-/* Emisión de una señal: objeto si se sabe, null si no hay dato reciente */
-const ytInfo=u=>{const e=ytMap[ytKey(u)];return e&&now()-e.at<3*3600?e:null};
-const liveOf=c=>{for(const x of c.s)if(x.k==="yt"){const e=ytInfo(x.u);if(e&&e.v)return e}return null};
-const noLive=c=>c.s.every(x=>{const e=x.k==="yt"&&ytInfo(x.u);return e&&!e.v});
-async function loadYt(maxAge){
-  const b=ONLINE&&repoRaw();if(!b||now()-ytAt<maxAge)return;
-  try{const r=await fetch(b+"datos/youtube.json",{cache:"no-cache",signal:AbortSignal.timeout(6000)});if(!r.ok)return;const j=await r.json();if(j&&j.c){
-    /* Un «no hay directo» solo es fiable si viene de la API oficial; si no, se descarta y YouTube decide */
-    const ok=j.info&&j.info.modo==="api";ytMap=Object.fromEntries(Object.entries(j.c).filter(([,e])=>e.v||ok));ytAt=now()}}catch{}
+  const repo=m&&(r&&!/\.html?$/.test(r)?r:location.hostname);
+  return[...(m?[`https://raw.githubusercontent.com/${m[1]}/${repo}/HEAD/radio-epg.json`]:[]),...(/^https?:$/.test(location.protocol)?["radio-epg.json"]:[])];
 }
 async function loadRadioEpg(){
   try{if(!repgAt){const c=await idb("readonly",s=>s.get("repg"));if(c&&c.at>now()-86400&&setRepg(c.j))repgAt=c.at}}catch{}
@@ -577,9 +563,8 @@ function card(c){
   const t=now(),[a,nx]=at(c,t),k=el("article","card"),b=el("button","cb");b.type="button";b.onclick=()=>play(c);
   const th=thumb(c,a);th.append(logo(c));if(a){const p=el("span","bar");p.style.setProperty("--p",(t-a.hi)/(a.hf-a.hi)*100+"%");th.append(p)}
   const bad=(fails[key(c)]||0)>t-86400;if(bad)th.append(el("span","badge","Sin señal hace poco"));
-  const tx=el("span","tx");tx.append(el("span","nm",c.n));const n=how(c),lv=liveOf(c);
-  if(a)tx.append(el("span","now",split(a.t).h));else if(lv)tx.append(el("span","now",lv.t||"En directo"));else if(noLive(c))tx.append(el("span","nxt","Sin directo ahora"));else if(n)tx.append(el("span","nxt","Emisión eventual"));
-  if(lv)th.append(el("span","badge onair","En directo"));
+  const tx=el("span","tx");tx.append(el("span","nm",c.n));const n=how(c);
+  if(a)tx.append(el("span","now",split(a.t).h));else if(n)tx.append(el("span","nxt","Emisión eventual"));
   if(nx)tx.append(el("span","nxt",hhmm(nx.hi)+" "+split(nx.t).h));
   b.append(th,tx);k.append(b,star(c));return k;
 }
@@ -739,29 +724,20 @@ function ytEmbed(u){
 }
 /* YouTube arranca solo y avisa si no hay directo */
 let ytOff=()=>{};
-async function playYt(c,ix,s,force){
-  const id=playId;$("#stage").replaceChildren(el("div","load ytl",""));$(".ytl").append(el("i"),el("span",null,"Buscando el directo de "+c.n+"…"));
-  await loadYt(240);if(id!==playId)return;
-  const inf=ytInfo(s.u),nota=(t,x)=>{stop();msg(t,x,[["Ver en YouTube",inf&&inf.v?"https://www.youtube.com/watch?v="+inf.v:s.u],["Probar igualmente",()=>{tried=new Set(c.s.map(y=>y.u));stop();playYt(c,ix,s,true)}]])};
-  if(inf&&!force&&(!inf.v||inf.e===false)){
-    const nx=untried(c);if(nx>=0)return play(c,nx,true);
-    return inf.v?nota(c.n+" solo se ve en YouTube","Está en directo, pero el canal no permite verlo en otras webs."):nota(c.n+" no está emitiendo ahora","Su canal de YouTube no tenía ningún directo a las "+hhmm(inf.at)+". Se comprueba cada media hora.");
-  }
-  const e=inf&&inf.v?"https://www.youtube.com/embed/"+inf.v+"?autoplay=1":ytEmbed(s.u);if(!e)return frame(s.u);
-  frame(e+"&playsinline=1&rel=0&enablejsapi=1&origin="+encodeURIComponent(location.origin));
+function playYt(c,ix,s){
+  const e=ytEmbed(s.u);if(!e)return frame(s.u);
+  const id=playId;frame(e+"&playsinline=1&rel=0&enablejsapi=1&origin="+encodeURIComponent(location.origin));
   const f=$("#stage iframe");let state=null,poll,late;f.setAttribute("allow","autoplay; fullscreen; encrypted-media; picture-in-picture");
   const send=o=>f.contentWindow&&f.contentWindow.postMessage(JSON.stringify(o),"*"),cmd=(n,...a)=>send({event:"command",func:n,args:a});
-  const fail=async()=>{
-    if(id!==playId)return;ytOff();await loadYt(60);if(id!==playId)return;
-    const n=ytInfo(s.u);if(n&&n.v&&(!inf||n.v!==inf.v)&&n.e!==false)return play(c,ix,true); /* ha empezado otra emisión */
-    const nx=untried(c);if(nx>=0)return play(c,nx,true);
-    stop();msg(c.n+" no está emitiendo ahora","Su canal de YouTube no tiene un directo disponible en este momento, o no permite verlo en otras webs.",[["Ver en YouTube",inf&&inf.v?"https://www.youtube.com/watch?v="+inf.v:s.u],["Reintentar",()=>play(c)]]);
+  const fail=()=>{
+    if(id!==playId)return;const nx=untried(c);if(nx>=0)return play(c,nx,true);
+    stop();msg(c.n+" no está emitiendo ahora","Su canal de YouTube no tiene un directo disponible en este momento, o no permite verlo en otras webs.",[["Ver en YouTube",s.u],["Reintentar",()=>play(c)]]);
   };
   const on=ev=>{
     if(ev.source!==f.contentWindow||!/^https:\/\/www\.youtube(-nocookie)?\.com$/.test(ev.origin))return;
     let d;try{d=typeof ev.data==="string"?JSON.parse(ev.data):ev.data}catch{return}
     if(!d)return;clearInterval(poll);if(d.event==="onError")return fail();
-    const st=d.event==="onStateChange"?d.info:d.info&&d.info.playerState;if(typeof st==="number"){if(st===0&&state===1)return fail();state=st}
+    const st=d.event==="onStateChange"?d.info:d.info&&d.info.playerState;if(typeof st==="number")state=st;
     if(state===1){clearTimeout(late);good(c,s)}
   };
   addEventListener("message",on);
@@ -798,7 +774,7 @@ let shown="",homeSig="",homeN=0;
 function drawInfo(){
   const c=cur;if(!c||view!=="watch")return;const t=now(),[a,nx]=at(c,t),s=split(a?a.t:""),x=sheet(a&&a.d);
   $("#iN").replaceChildren(logo(c),el("span",null,c.n),star(c));
-  $("#iT").textContent=a?s.h:c.n;const lv=liveOf(c);$("#iS").textContent=a?s.s:lv&&lv.t?lv.t:nx?"Ahora sin programa anunciado":epgState==="cargando"?"Cargando la programación…":"Esta cadena no publica su programación";$("#iS").hidden=!$("#iS").textContent;
+  $("#iT").textContent=a?s.h:c.n;$("#iS").textContent=a?s.s:nx?"Ahora sin programa anunciado":epgState==="cargando"?"Cargando la programación…":"Esta cadena no publica su programación";$("#iS").hidden=!$("#iS").textContent;
   chips($("#iM"),x);credits($("#iC"),x);$("#iD").textContent=x.text.join("\n");$("#iD").hidden=!x.text.length;
   $("#iB").hidden=!a;if(a){$("#iH").textContent=hhmm(a.hi);$("#iF").textContent=hhmm(a.hf);$("#iB .bar").style.setProperty("--p",(t-a.hi)/(a.hf-a.hi)*100+"%");const m=Math.max(1,Math.round((a.hf-t)/60));$("#iL").textContent=m>90?`Quedan ${Math.floor(m/60)} h ${m%60} min`:m===1?"Queda 1 min":`Quedan ${m} min`}
   if(player)player.title(c.n,a?s.h:"");
@@ -809,7 +785,7 @@ function drawInfo(){
   }
   const g=$("#src");g.replaceChildren();const n={};
   if(c.s.length>1)c.s.forEach((y,i)=>{n[y.k]=(n[y.k]||0)+1;const many=c.s.filter(z=>z.k===y.k).length>1;const b=el("button","chip",LABEL[y.k]+(many?" "+n[y.k]:"")+(y.r?" ("+y.r+")":""));b.type="button";b.setAttribute("aria-pressed",i===srcIx);b.onclick=()=>play(c,i);g.append(b)});
-  const y=c.s[srcIx];if(y&&y.k==="yt"){const l=el("a","chip","Ver en YouTube ↗");{const v=ytInfo(y.u);l.href=v&&v.v?"https://www.youtube.com/watch?v="+v.v:y.u}l.target="_blank";l.rel="noopener";g.append(l)}
+  const y=c.s[srcIx];if(y&&y.k==="yt"){const l=el("a","chip","Ver en YouTube ↗");l.href=y.u;l.target="_blank";l.rel="noopener";g.append(l)}
   if(c.w){const l=el("a","chip","Web de la cadena ↗");l.href=c.w;l.target="_blank";l.rel="noopener";g.append(l)}
   if(hid.has(key(c))){const b=el("button","chip","Volver a mostrar");b.type="button";b.onclick=()=>hide(c);g.append(b)}
   const u=$("#up"),l=(epg[key(c)]||[]).filter(e=>e.hi>t).slice(0,24),sig=key(c)+(l[0]?l[0].hi:"")+l.length;$("#upBox").hidden=!l.length;if(u.dataset.s===sig)return;u.dataset.s=sig;u.replaceChildren();u.scrollLeft=0;
@@ -863,10 +839,9 @@ function syncLists(){
 }
 async function start(){
   try{const l=await idb("readonly",s=>s.get("lists"));if(l){adopt(l.tv&&usable(parseMd(l.tv)),l.ra&&parseRadio(l.ra));listAt=l.at;fillCats()}}catch{}
-  loadYt(0).then(()=>{if(view==="home")draw()});fromHash();draw();await syncLists();if(view==="home"||view==="radio")draw();loadEpg();
+  fromHash();draw();await syncLists();if(view==="home"||view==="radio")draw();loadEpg();
 }
 function upkeep(){
-  if(now()-ytAt>600)loadYt(600).then(()=>{if(view==="home"&&!$("#home").contains(document.activeElement))draw()});
   radioBar();if(view==="radio"){const s=radios.slice(0,60).map(c=>(rnow(c)||{}).hi).join();if(s!==radSig&&!$("#radio").contains(document.activeElement)){radSig=s;drawRadio()}if(now()-repgAt>3600&&new Date().getMinutes()%10===0)loadRadioEpg()}
   if(now()-listAt>1800)syncLists();
   if(epgState!=="cargando"&&now()-epgAt>6*3600&&now()-epgTry>1200)loadEpg(true);
